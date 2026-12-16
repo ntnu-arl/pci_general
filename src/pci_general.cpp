@@ -470,6 +470,9 @@ namespace explorer
     nh_.param("/agentic_mission/target_yaw_enabled", requested_yaw, false);
     target_reach_final_yaw_enabled_ = requested_yaw &&
         (action_mode == "global_repositioning" || action_mode == "target_reach");
+    const bool ground_pose_goal = ros::param::param("~publish_ground_pose_goal", false);
+    check_ground_yaw_progress_ = ground_pose_goal && target_reach_final_yaw_enabled_;
+    ground_yaw_progress_at_ = ros::Time();
 
     std::vector<geometry_msgs::Pose> path_new = path;
     if (path_type != ExecutionPathType::kManualPath)
@@ -503,6 +506,8 @@ namespace explorer
       }
     }
 
+    if (ground_pose_goal && target_reach_final_yaw_enabled_)
+      path_new.back().orientation = path.back().orientation;
     if (path_type != ExecutionPathType::kManualPath)
     {
       linearlyInterpolateYaw(path_new);
@@ -685,6 +690,24 @@ namespace explorer
     absolute_time_from_start_ = sum_time_from_start;
     trajectory_vis_pub_.publish(generateTrajectoryMarkerArray(samples_array_));
     trajectory_pub_.publish(samples_array_);
+    if (ground_pose_goal && !output_path_.poses.empty())
+    {
+      // The Gazebo ground trackers interpret a repeated terminal position as
+      // an explicit yaw goal. Strip duplicates from ordinary interpolated paths.
+      const auto final_pose = output_path_.poses.back();
+      output_path_.poses.pop_back();
+      while (!output_path_.poses.empty())
+      {
+        const auto& previous = output_path_.poses.back().pose.position;
+        if (std::hypot(previous.x - final_pose.pose.position.x,
+                       previous.y - final_pose.pose.position.y) >= 1e-6)
+          break;
+        output_path_.poses.pop_back();
+      }
+      output_path_.poses.push_back(final_pose);
+      if (target_reach_final_yaw_enabled_)
+        output_path_.poses.push_back(final_pose);
+    }
     path_pub_.publish(output_path_);
 
     std_msgs::Bool is_homing_msg; 
@@ -768,6 +791,27 @@ namespace explorer
       if (target_reach_final_yaw_enabled_ && path_waypoint_ind_ == executing_path_.size() - 1)
         delta_yaw = std::abs(std::atan2(std::sin(wp_yaw - current_yaw),
                                        std::cos(wp_yaw - current_yaw)));
+
+      if (check_ground_yaw_progress_ && path_waypoint_ind_ == executing_path_.size() - 1 &&
+          wp_dist <= path_end_dist_thr_ && delta_yaw > path_end_yaw_thr_)
+      {
+        const auto now = ros::Time::now();
+        if (ground_yaw_progress_at_.isZero() || ground_yaw_error_ - delta_yaw >= 0.04)
+        {
+          ground_yaw_progress_at_ = now;
+          ground_yaw_error_ = delta_yaw;
+        }
+        else if (now - ground_yaw_progress_at_ > ros::Duration(10.0))
+        {
+          ROS_WARN("[PCI]: Ground robot stopped making progress toward the requested yaw.");
+          pci_status_ = PCIStatus::kError;
+          return;
+        }
+      }
+      else
+      {
+        ground_yaw_progress_at_ = ros::Time();
+      }
 
       double delta_pitch = 0.0;
       bool pitch_reached = true;

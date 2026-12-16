@@ -239,6 +239,9 @@ class PCIGeneral : public PCIManager {
   double path_end_dist_thr_;
   double path_end_yaw_thr_;
   bool target_reach_final_yaw_enabled_ = false;
+  bool check_ground_yaw_progress_ = false;
+  ros::Time ground_yaw_progress_at_;
+  double ground_yaw_error_ = 0.0;
   double path_end_dist_scale_;
   double path_progression_dist_thr_;
   double path_progression_dist_thr_min_;
