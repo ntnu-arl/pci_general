@@ -27,6 +27,7 @@ namespace explorer
     execution_timer_ = nh_.createTimer(
         ros::Duration(0.05), &PCIGeneral::executionTimerCallback, this);
 
+    ground_robot_ = nh_private.param<std::string>("robot_type", "") == "kGround";
     current_path_type_ = ExecutionPathType::kLocalPath;
   }
 
@@ -784,7 +785,12 @@ namespace explorer
         if (target_reach_final_yaw_enabled_) yaw_thr = path_end_yaw_thr_;
       }
 
-      double wp_dist = calculateDistance(current_pose_, executing_path_[path_waypoint_ind_]);
+      const Eigen::Vector3d offset = current_pos - p_1;
+      const bool ground_endpoint = ground_robot_ && !is_homing_ &&
+          path_waypoint_ind_ == executing_path_.size() - 1;
+      // Match the ground tracker's XY arrival test, bounding height separately.
+      const double wp_dist = ground_endpoint ? offset.head<2>().norm() : offset.norm();
+      const bool height_ok = !ground_endpoint || std::abs(offset.z()) <= path_end_dist_thr_;
       
       double delta_yaw = std::abs(wp_yaw - current_yaw);
       truncateYaw(delta_yaw);
@@ -792,7 +798,7 @@ namespace explorer
         delta_yaw = std::abs(std::atan2(std::sin(wp_yaw - current_yaw),
                                        std::cos(wp_yaw - current_yaw)));
 
-      if (check_ground_yaw_progress_ && path_waypoint_ind_ == executing_path_.size() - 1 &&
+      if (check_ground_yaw_progress_ && height_ok && path_waypoint_ind_ == executing_path_.size() - 1 &&
           wp_dist <= path_end_dist_thr_ && delta_yaw > path_end_yaw_thr_)
       {
         const auto now = ros::Time::now();
@@ -823,7 +829,7 @@ namespace explorer
                         delta_pitch <= path_progression_pitch_thr_;
       }
       // std::cout << "wp_dist: " << wp_dist << ", dist_thr: " << dist_thr << ", delta_yaw: " << delta_yaw << ", yaw_thr: " << yaw_thr << ", delta_pitch: " << delta_pitch << ", path_thr: " << path_progression_pitch_thr_ << std::endl;
-      if (wp_dist <= dist_thr && delta_yaw <= yaw_thr && pitch_reached)
+      if (height_ok && wp_dist <= dist_thr && delta_yaw <= yaw_thr && pitch_reached)
       {
         ++path_waypoint_ind_;
         if (path_waypoint_ind_ >= executing_path_.size())
