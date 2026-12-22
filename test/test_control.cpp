@@ -179,6 +179,45 @@ TEST_F(Control, InitializationAndBoundedRetry) {
   EXPECT_EQ(ids.size(), 3u);
 }
 
+TEST_F(Control, BlockedHomingStopsUntilExplicitRestart) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  for (size_t mission = 0; mission < 2; ++mission) {
+    ASSERT_TRUE(call(go_home));
+    for (size_t attempt = 0; attempt < 3; ++attempt) {
+      const size_t i = 3 * mission + attempt;
+      ASSERT_TRUE(wait([&] { return ids.size() > i; }));
+      EXPECT_EQ(modes.at(i), static_cast<int>(attempt));
+      reply(i, 0);
+    }
+    ASSERT_TRUE(wait([&] { return phase == "no_path" && stops == static_cast<int>(mission + 1); }));
+    spin(100ms);
+    EXPECT_EQ(ids.size(), 3 * (mission + 1));
+    EXPECT_EQ(overrides, static_cast<int>(mission + 1));
+    EXPECT_EQ(paths.size(), 1u);  // Initialization only.
+  }
+  ASSERT_TRUE(call(single));
+  ASSERT_TRUE(wait([&] { return ids.size() == 7; }));
+  EXPECT_EQ(modes.back(), Plan::Request::K_EXTENDED_BOUND);
+  reply(6, 2);
+  ASSERT_TRUE(wait([&] { return paths.size() == 2 && phase == "tracking"; }));
+}
+
+TEST_F(Control, StaleBoundCannotFinishHoming) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(go_home));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  reply(0, 0);
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+  ASSERT_EQ(modes.back(), Plan::Request::K_RELAXED_BOUND);
+  Plan::Response stale;
+  stale.planning_bound_mode = Plan::Request::K_EXTENDED_BOUND;
+  stale.status = Plan::Response::K_MANUAL_CUSTOM_PATH;
+  planner->send_response(*ids.back(), stale);
+  ASSERT_TRUE(wait([&] { return phase == "invalid_reply" && stops == 1; }));
+  EXPECT_EQ(ids.size(), 2u);
+  EXPECT_EQ(paths.size(), 1u);
+}
+
 TEST_F(Control, StopRejectsOutstandingResultDuringNewMission) {
   ASSERT_NO_FATAL_FAILURE(initialize());
   ASSERT_TRUE(call(automatic));

@@ -16,6 +16,10 @@ The adapter requires ROS simulation time. It consumes `/rmf_owl/controller/ready
 
 The launch reads the original initialization offsets (rise 1.7 m, drop 0.2 m, move 0.5 m along world x) from the Owl PCI YAML. It uses the controller's 0.3 m endpoint and 0.35 rad heading tolerances for completion. The legacy PCI lead time and 2.4 m early handoff threshold are not used. Odometry must advance after dispatch. Endpoint convergence is inferred from odometry because the upstream controller does not publish a per-path result.
 
+## Blocked homing
+
+The native PCI retries empty nonterminal replies at bounds 0, 1 and 2. A third refusal issues Stop and leaves PCI idle until a new request. Empty terminal replies must also report the active bound. The [mock tracker tests](test/test_control.cpp) cover two blocked returns, a fresh single request after the stops, and a mismatched terminal reply. The companion GBPlanner3 checkout contains the recorded map and RViz test procedures in `HARMONIC.md` and `ci/comparison/README.md`.
+
 ## Scope
 
 This branch currently supports simulation paths only. The old ROS 1 launch files and hardware settings are retained as reference and excluded from the Jazzy installation. Hardware-specific MAV trajectories, Matrice battery conversion, camera commands, manual frontier selection, external path following and UGV behavior need separate ports. The [integration tests](test/test_control.cpp) use in-process ROS services with a controlled clock and a mock path subscriber. They do not start Gazebo.
