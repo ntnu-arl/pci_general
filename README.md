@@ -23,3 +23,7 @@ The native PCI retries empty nonterminal replies at bounds 0, 1 and 2. A third r
 ## Scope
 
 This branch currently supports simulation paths only. The old ROS 1 launch files and hardware settings are retained as reference and excluded from the Jazzy installation. Hardware-specific MAV trajectories, Matrice battery conversion, camera commands, manual frontier selection, external path following and UGV behavior need separate ports. The [integration tests](test/test_control.cpp) use in-process ROS services with a controlled clock and a mock path subscriber. They do not start Gazebo.
+
+## Owl input checks
+
+The Harmonic launch requires the matching Voxblox server and PCI library. It checks the original header on `/integrated_cloud` against the Owl laser frame and a 1.5 s timeout. Loss of mapped lidar, odometry or controller readiness blocks new commands. An active mission stops and stays idle after input returns. The launch arguments `lidar_topic`, `odometry_topic` and `readiness_topic` allow isolated tests to interrupt the native inputs. They leave Gazebo and the simulated controller on their own topics. See GBPlanner3's `HARMONIC.md` for the four fault scenarios.

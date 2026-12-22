@@ -28,7 +28,7 @@ def generate_launch_description() -> LaunchDescription:
         }.items(),
         condition=IfCondition(LaunchConfiguration("start_sim")),
     )
-    odometry = ("odometry", "/rmf_owl/odometry")
+    odometry = ("odometry", LaunchConfiguration("odometry_topic"))
     planner = Node(
         package="gbplanner", executable="gbplanner_node", name="gbplanner", output="screen",
         parameters=[
@@ -38,7 +38,7 @@ def generate_launch_description() -> LaunchDescription:
              "FreeFrustumParams.OS064Free.frame_id": "rmf_owl/laser_link/laser",
              "PlanningParams.freespace_cloud_enable": True, "integrator_threads": 4},
         ],
-        remappings=[odometry, ("pointcloud", "/rmf_owl/lidar/points"),
+        remappings=[odometry, ("pointcloud", LaunchConfiguration("lidar_topic")),
                     ("local_navigation_goal", "/move_base_simple/goal")],
         on_exit=Shutdown(reason="Planner exited"),
     )
@@ -46,17 +46,22 @@ def generate_launch_description() -> LaunchDescription:
         package="pci_general", executable="pci_general_ros_node", name="pci_general",
         output="screen",
         parameters=[{"use_sim_time": True, "init_motion": pci["init_motion"],
+                     "integrated_cloud_frame": "rmf_owl/laser_link/laser",
+                     "integrated_cloud_timeout": 1.5,
                      "goal_tolerance": settings["goal_tolerance"],
                      "goal_yaw_tolerance": settings["goal_yaw_tolerance"],
                      "odometry_timeout": settings["odometry_timeout"]}],
         remappings=[odometry, ("planner_server", "/gbplanner_ros"),
                     ("planner_homing_server", "/gbplanner_ros_homing"),
                     ("gbplanner_path", settings["path_topic"]),
-                    ("controller/ready", "/rmf_owl/controller/ready"),
+                    ("controller/ready", LaunchConfiguration("readiness_topic")),
                     ("planner_control_interface/stop_request", settings["stop_topic"])],
         on_exit=Shutdown(reason="PCI exited"),
     )
     return LaunchDescription([
+        DeclareLaunchArgument("odometry_topic", default_value="/rmf_owl/odometry"),
+        DeclareLaunchArgument("lidar_topic", default_value="/rmf_owl/lidar/points"),
+        DeclareLaunchArgument("readiness_topic", default_value="/rmf_owl/controller/ready"),
         DeclareLaunchArgument("start_sim", default_value="true"),
         DeclareLaunchArgument("gui", default_value="false"),
         DeclareLaunchArgument("rviz", default_value="false"),

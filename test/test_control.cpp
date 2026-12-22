@@ -9,6 +9,7 @@
 #include <planner_msgs/srv/planner_homing.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include "pci_general/pci_general.h"
 
@@ -54,11 +55,18 @@ class Control : public testing::Test {
   int64_t simulated = 10000000000;
   Odom pose;
   bool streaming = true;
+  bool require_map = false;
+  bool sensing = false;
+  rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr integrated;
 
   void SetUp() override {
     rclcpp::NodeOptions options;
     options.parameter_overrides({{"use_sim_time", true}, {"request_timeout", 0.45},
         {"odometry_timeout", 0.25}, {"tracking_timeout", 1.5}});
+    if (require_map) {
+      options.append_parameter_override("integrated_cloud_frame", "lidar");
+      options.append_parameter_override("integrated_cloud_timeout", 0.15);
+    }
     node = std::make_shared<rclcpp::Node>("pci", options);
     peer = std::make_shared<rclcpp::Node>("simulator");
     pci = std::make_unique<explorer::PlannerControlInterface>(
@@ -67,6 +75,7 @@ class Control : public testing::Test {
     executor.add_node(node);
     pose.header.frame_id = "world";
     pose.pose.pose.orientation.w = 1.0;
+    integrated = peer->create_publisher<std_msgs::msg::Header>("integrated_cloud", 1);
     clock = peer->create_publisher<Clock>("/clock", rclcpp::ClockQoS());
     heartbeat = peer->create_publisher<Flag>("controller/ready", rclcpp::QoS(1).transient_local());
     odom = peer->create_publisher<Odom>("odometry", rclcpp::SensorDataQoS());
@@ -111,6 +120,12 @@ class Control : public testing::Test {
       heartbeat->publish(flag);
       pose.header.stamp = tick.clock;
       odom->publish(pose);
+      if (sensing) {
+        std_msgs::msg::Header header;
+        header.frame_id = "lidar";
+        header.stamp = tick.clock;
+        integrated->publish(header);
+      }
     }
     executor.spin_some();
     std::this_thread::sleep_for(4ms);
@@ -164,6 +179,46 @@ class Control : public testing::Test {
     planner->send_response(*ids.at(index), response);
   }
 };
+
+class LidarControl : public Control {
+ protected:
+  void SetUp() override {
+    require_map = true;
+    Control::SetUp();
+  }
+};
+
+TEST_F(LidarControl, RequiresFreshMappedInputAndStopsUntilRestart) {
+  ASSERT_FALSE(call(init));
+  std_msgs::msg::Header invalid;
+  invalid.frame_id = "wrong";
+  invalid.stamp = pose.header.stamp;
+  integrated->publish(invalid);
+  spin(25ms);
+  EXPECT_FALSE(call(init));
+  sensing = true;
+  spin(40ms);
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  reply(0, 2);
+  ASSERT_TRUE(wait([&] { return paths.size() == 2 && phase == "tracking"; }));
+  sensing = false;
+  ASSERT_TRUE(wait([&] { return phase == "lidar_stale" && stops == 1; }));
+  EXPECT_FALSE(call(single));
+  EXPECT_FALSE(call(go_home));
+  sensing = true;
+  spin(100ms);
+  EXPECT_EQ(paths.size(), 2u);
+  EXPECT_EQ(ids.size(), 1u);
+  ASSERT_TRUE(call(single));
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+  sensing = false;
+  ASSERT_TRUE(wait([&] { return phase == "lidar_stale" && stops == 2; }));
+  reply(1, 2);
+  spin(50ms);
+  EXPECT_EQ(paths.size(), 2u);
+}
 
 TEST_F(Control, InitializationAndBoundedRetry) {
   EXPECT_FALSE(call(single));
