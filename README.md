@@ -1,2 +1,21 @@
-# pci_general
-Interface between gbplanner and controller
+# PCI General for the Harmonic Owl
+
+On `ros2/main` this package implements the aerial path adapter for the simulator pinned by [GBPlanner3 docker/main](https://github.com/ntnu-arl/gbplanner3/tree/5785d3709bcb725e843d80c6cebfe95e8f2a282a). It links the native `planner_control_interface`. The matching GBPlanner3 checkout contains `HARMONIC.md`, `ci/harmonic.repos`, `ci/harmonic.sh` and the mission recorder.
+
+## Run in simulation
+
+Build the native control stack and the separate Owl overlay as described in the GBPlanner3 guide. Source both installations in an isolated ROS domain and Gazebo partition. Then run
+
+```bash
+ros2 launch pci_general owl_harmonic.launch.py
+```
+
+This starts the hotel world, Owl, its original path controller, the ROS–Gazebo bridges, GBPlanner3 and PCI. Use `gui:=true` or `rviz:=true` for optional displays. Use `start_sim:=false` only to attach to a separately started copy of this same simulator in the same isolated domain. The launch sends no takeoff request. Initialization must be requested explicitly once the simulator publishes clock, valid world-frame odometry and the autonomous controller's ready signal.
+
+The adapter requires ROS simulation time. It consumes `/rmf_owl/controller/ready` with reliable transient-local QoS. It requires one readiness publisher, a recent positive heartbeat and path and stop subscribers. It sends stamped world-frame `nav_msgs/msg/Path` on `/gbplanner_path`. Every waypoint uses the same frame and timestamp. The controller handles velocity, yaw, limits and hover. The native adapter never publishes velocity commands or the enable signal.
+
+The launch reads the original initialization offsets (rise 1.7 m, drop 0.2 m, move 0.5 m along world x) from the Owl PCI YAML. It uses the controller's 0.3 m endpoint and 0.35 rad heading tolerances for completion. The legacy PCI lead time and 2.4 m early handoff threshold are not used. Odometry must advance after dispatch. Endpoint convergence is inferred from odometry because the upstream controller does not publish a per-path result.
+
+## Scope
+
+This branch currently supports simulation paths only. The old ROS 1 launch files and hardware settings are retained as reference and excluded from the Jazzy installation. Hardware-specific MAV trajectories, Matrice battery conversion, camera commands, manual frontier selection, external path following and UGV behavior need separate ports. The [integration tests](test/test_control.cpp) use in-process ROS services with a controlled clock and a mock path subscriber. They do not start Gazebo.

@@ -1,16 +1,17 @@
-#include <ros/ros.h>
 #include "pci_general/pci_general.h"
-#include "planner_control_interface/planner_control_interface.h"
 
-int main(int argc, char **argv)
-{
-  ros::init(argc, argv, "pci_general_ros_node");
-  ros::NodeHandle nh;
-  ros::NodeHandle nh_private("~");
-  std::shared_ptr<explorer::PCIManager> pci_manager =
-      std::make_shared<explorer::PCIGeneral>(nh, nh_private);
-  explorer::PlannerControlInterface interface(nh, nh_private, pci_manager);
-
-  ros::spin();
-  return 0;
+int main(int argc, char** argv) {
+  rclcpp::init(argc, argv);
+  int result = 0;
+  try {
+    auto node = std::make_shared<rclcpp::Node>("pci_general");
+    auto tracker = std::make_shared<explorer::PCIGeneral>(node);
+    explorer::PlannerControlInterface pci(node, tracker);
+    rclcpp::spin(node);
+  } catch (const std::exception& error) {
+    RCLCPP_FATAL(rclcpp::get_logger("pci_general"), "%s", error.what());
+    result = 1;
+  }
+  rclcpp::shutdown();
+  return result;
 }

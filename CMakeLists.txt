@@ -1,23 +1,29 @@
-cmake_minimum_required(VERSION 2.8.3)
+cmake_minimum_required(VERSION 3.16)
 project(pci_general)
 
-add_definitions(-std=c++11 -Werror=return-type)
+find_package(ament_cmake REQUIRED)
+find_package(planner_control_interface REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(std_msgs REQUIRED)
 
-find_package(catkin_simple REQUIRED)
-find_package(Eigen3 REQUIRED)
-
-catkin_simple(ALL_DEPS_REQUIRED)
-
-include_directories(
-  ${Eigen_INCLUDE_DIRS}
-)
-
-cs_add_library(
-  ${PROJECT_NAME}
-  src/pci_general.cpp)
-
-cs_add_executable(pci_general_ros_node src/pci_general_ros_node.cpp)
-target_link_libraries(pci_general_ros_node ${PROJECT_NAME})
-
-cs_install()
-cs_export(LIBRARIES)
+add_library(owl_tracker STATIC src/pci_general.cpp)
+target_compile_features(owl_tracker PUBLIC cxx_std_17)
+target_include_directories(owl_tracker PUBLIC include)
+target_link_libraries(owl_tracker planner_control_interface::planner_control_interface)
+ament_target_dependencies(owl_tracker geometry_msgs nav_msgs rclcpp std_msgs)
+add_executable(pci_general_ros_node src/pci_general_ros_node.cpp)
+target_link_libraries(pci_general_ros_node PRIVATE owl_tracker)
+install(TARGETS pci_general_ros_node DESTINATION lib/${PROJECT_NAME})
+install(FILES launch/owl_harmonic.launch.py DESTINATION share/${PROJECT_NAME}/launch)
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(planner_msgs REQUIRED)
+  find_package(std_srvs REQUIRED)
+  find_package(rosgraph_msgs REQUIRED)
+  ament_add_gtest(test_control test/test_control.cpp TIMEOUT 60 ENV ROS_AUTOMATIC_DISCOVERY_RANGE=OFF)
+  target_link_libraries(test_control owl_tracker)
+  ament_target_dependencies(test_control planner_msgs std_srvs rosgraph_msgs)
+endif()
+ament_package()
