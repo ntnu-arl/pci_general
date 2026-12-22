@@ -51,7 +51,7 @@ def generate_launch_description() -> LaunchDescription:
                      "goal_tolerance": settings["goal_tolerance"],
                      "goal_yaw_tolerance": settings["goal_yaw_tolerance"],
                      "odometry_timeout": settings["odometry_timeout"]}],
-        remappings=[odometry, ("planner_server", "/gbplanner_ros"),
+        remappings=[odometry, ("planner_server", LaunchConfiguration("planner_service")),
                     ("planner_homing_server", "/gbplanner_ros_homing"),
                     ("gbplanner_path", settings["path_topic"]),
                     ("controller/ready", LaunchConfiguration("readiness_topic")),
@@ -59,6 +59,7 @@ def generate_launch_description() -> LaunchDescription:
         on_exit=Shutdown(reason="PCI exited"),
     )
     return LaunchDescription([
+        DeclareLaunchArgument("planner_service", default_value="/gbplanner_ros"),
         DeclareLaunchArgument("odometry_topic", default_value="/rmf_owl/odometry"),
         DeclareLaunchArgument("lidar_topic", default_value="/rmf_owl/lidar/points"),
         DeclareLaunchArgument("readiness_topic", default_value="/rmf_owl/controller/ready"),
