@@ -16,6 +16,18 @@ The adapter requires ROS simulation time. It consumes `/rmf_owl/controller/ready
 
 The launch reads the original initialization offsets (rise 1.7 m, drop 0.2 m, move 0.5 m along world x) from the Owl PCI YAML. It uses the controller's 0.3 m endpoint and 0.35 rad heading tolerances for completion. The legacy PCI lead time and 2.4 m early handoff threshold are not used. Odometry must advance after dispatch. Endpoint convergence is inferred from odometry because the upstream controller does not publish a per-path result.
 
+## Forest Trail
+
+Use the Forest Trail preset from the same sourced simulation shell.
+
+```bash
+ros2 launch pci_general owl_harmonic.launch.py scene:=forest_trail rviz:=true
+```
+
+Add `gui:=true` for the Gazebo window. In RViz, press **Initialization** once, wait for a steady hover and integrated lidar, then press **Start Planner**. The preset leaves takeoff under operator control. It centers the RViz view on the forest and uses the original Owl panel.
+
+The preset selects `forest_trail.sdf` and its matching Gazebo clock and sensor namespace. The Owl spawns at (2, 26, 1.5) m with zero yaw. The physical terrain spans ±32 m in x and ±36 m in y. The global planning box retains a 3 m inset, with x in [−29, 29] m and y in [−33, 33] m. The original altitude range of [−0.5, 2] m is in world coordinates. Terrain height varies. The planning box limits search and does not provide an independent flight geofence. The distant wooded hills are visual scenery. Check actual odometry and the navigation result before treating a finished tree as arrival.
+
 ## Blocked homing
 
 The native PCI retries empty nonterminal replies at bounds 0, 1 and 2. A third refusal issues Stop and leaves PCI idle until a new request. Empty terminal replies must also report the active bound. The [mock tracker tests](test/test_control.cpp) cover two blocked returns, a fresh single request after the stops, and a mismatched terminal reply. The companion GBPlanner3 checkout contains the recorded map and RViz test procedures in `HARMONIC.md` and `ci/comparison/README.md`.
