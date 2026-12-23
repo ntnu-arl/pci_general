@@ -286,6 +286,78 @@ TEST_F(LidarControl, RequiresFreshMappedInputAndStopsUntilRestart) {
   EXPECT_EQ(paths.size(), 2u);
 }
 
+TEST_F(LidarControl, TreeHoldWaitsForANewScanAndKeepsTheWatchdogActive) {
+  sensing = true;
+  spin(40ms);
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  sensing = false;
+  Plan::Response hold;
+  hold.status = Plan::Response::K_AUTO_CUSTOM_PATH;
+  hold.planning_bound_mode = modes.at(0);
+  hold.path = {pose.pose.pose};
+  planner->send_response(*ids.at(0), hold);
+  ASSERT_TRUE(wait([&] { return phase == "lidar_stale" && stops == 1; }));
+  sensing = true;
+  spin(75ms);
+  EXPECT_EQ(ids.size(), 1u);
+  EXPECT_EQ(paths.size(), 1u);
+  EXPECT_EQ(stops, 1);
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+}
+
+TEST_F(LidarControl, BoundRetryNeedsAScanCapturedAfterTheDecision) {
+  sensing = true;
+  spin(40ms);
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(single));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  sensing = false;
+  spin(15ms);
+  std_msgs::msg::Header delayed;
+  delayed.frame_id = "lidar";
+  delayed.stamp = pose.header.stamp;
+  spin(10ms);
+  reply(0, 0);
+  ASSERT_TRUE(wait([&] { return phase == "planning_1"; }));
+  integrated->publish(delayed);
+  spin(45ms);
+  EXPECT_EQ(ids.size(), 1u);
+  sensing = true;
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+  EXPECT_EQ(modes.at(1), Plan::Request::K_RELAXED_BOUND);
+  reply(1, 2);
+  ASSERT_TRUE(wait([&] { return paths.size() == 2 && phase == "tracking"; }));
+  EXPECT_EQ(stops, 0);
+}
+
+TEST_F(LidarControl, FreshScanContinuesTreeAndStopCancelsWaitingBound) {
+  sensing = true;
+  spin(40ms);
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  Plan::Response hold;
+  hold.status = Plan::Response::K_AUTO_CUSTOM_PATH;
+  hold.planning_bound_mode = modes.at(0);
+  hold.path = {pose.pose.pose};
+  planner->send_response(*ids.at(0), hold);
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+  EXPECT_EQ(modes.at(1), Plan::Request::K_EXTENDED_BOUND);
+  sensing = false;
+  reply(1, 0);
+  ASSERT_TRUE(wait([&] { return phase == "planning_1"; }));
+  ASSERT_TRUE(call(cancel));
+  sensing = true;
+  ASSERT_TRUE(wait([&] { return stops == 1 && phase == "stopped"; }));
+  spin(80ms);
+  EXPECT_EQ(ids.size(), 2u);
+  EXPECT_EQ(paths.size(), 1u);
+  EXPECT_EQ(stops, 1);
+}
+
 TEST_F(Control, InitializationAndBoundedRetry) {
   EXPECT_FALSE(call(single));
   ASSERT_NO_FATAL_FAILURE(initialize());
