@@ -333,6 +333,28 @@ TEST_F(LidarControl, BoundRetryNeedsAScanCapturedAfterTheDecision) {
   EXPECT_EQ(stops, 0);
 }
 
+TEST_F(LidarControl, ClockSkewCannotReuseTheLastMappedScan) {
+  sensing = true;
+  spin(40ms);
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(single));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  sensing = false;
+  std_msgs::msg::Header ahead;
+  ahead.frame_id = "lidar";
+  ahead.stamp = rclcpp::Time(simulated + 100000000);
+  integrated->publish(ahead);
+  spin(15ms);
+  reply(0, 0);
+  ASSERT_TRUE(wait([&] { return phase == "planning_1"; }));
+  spin(50ms);
+  EXPECT_EQ(ids.size(), 1u);
+  sensing = true;
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+  EXPECT_EQ(modes.at(1), Plan::Request::K_RELAXED_BOUND);
+  EXPECT_EQ(stops, 0);
+}
+
 TEST_F(LidarControl, FreshScanContinuesTreeAndStopCancelsWaitingBound) {
   sensing = true;
   spin(40ms);
