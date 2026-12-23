@@ -56,6 +56,7 @@ class Control : public testing::Test {
   Odom pose;
   bool streaming = true;
   bool require_map = false;
+  bool owl_guards = false;
   bool sensing = false;
   rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr integrated;
 
@@ -63,6 +64,10 @@ class Control : public testing::Test {
     rclcpp::NodeOptions options;
     options.parameter_overrides({{"use_sim_time", true}, {"request_timeout", 0.45},
         {"odometry_timeout", 0.25}, {"tracking_timeout", 1.5}});
+    if (owl_guards) {
+      options.append_parameter_override("goal_speed_tolerance", 0.1);
+      options.append_parameter_override("tilt_limit_rad", 0.5235987755982988);
+    }
     if (require_map) {
       options.append_parameter_override("integrated_cloud_frame", "lidar");
       options.append_parameter_override("integrated_cloud_timeout", 0.15);
@@ -179,6 +184,67 @@ class Control : public testing::Test {
     planner->send_response(*ids.at(index), response);
   }
 };
+
+class OwlControl : public Control {
+ protected:
+  void SetUp() override {
+    owl_guards = true;
+    Control::SetUp();
+  }
+};
+
+TEST_F(OwlControl, ContinuesOnlyAfterSlowingInsideTheGoalTolerance) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  reply(0, 2);
+  ASSERT_TRUE(wait([&] { return paths.size() == 2 && phase == "tracking"; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  pose.pose.pose.position.x -= .2;
+  // 0.5 m/s across the position tolerance, with an empty odometry Twist.
+  for (int i = 0; i < 40; ++i) {
+    pose.pose.pose.position.x += .002;
+    update();
+  }
+  EXPECT_EQ(ids.size(), 1u);
+  EXPECT_EQ(phase, "tracking");
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+  EXPECT_EQ(stops, 0);
+}
+
+TEST_F(OwlControl, ExcessTiltStopsTrackingAndBlocksRestartUntilUpright) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  reply(0, 2);
+  ASSERT_TRUE(wait([&] { return paths.size() == 2; }));
+  auto& q = pose.pose.pose.orientation;
+  q.z = 1.; q.w = 0.;  // Large yaw alone must not trip the guard.
+  spin(80ms);
+  EXPECT_EQ(stops, 0);
+  q.z = 0.; q.x = .6; q.w = .8;
+  ASSERT_TRUE(wait([&] { return phase == "tilt_limit" && stops == 1; }));
+  EXPECT_FALSE(call(automatic));
+  spin(80ms);
+  EXPECT_EQ(stops, 1);
+  q.x = 0.; q.w = 1.;
+  spin(50ms);
+  EXPECT_EQ(ids.size(), 1u);
+  EXPECT_TRUE(call(automatic));
+}
+
+TEST_F(OwlControl, TiltCancelsOutstandingReply) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  pose.pose.pose.orientation.y = .6;
+  pose.pose.pose.orientation.w = .8;
+  ASSERT_TRUE(wait([&] { return phase == "tilt_limit" && stops == 1; }));
+  reply(0, 2);
+  spin(100ms);
+  EXPECT_EQ(paths.size(), 1u);
+  EXPECT_EQ(stops, 1);
+}
 
 class LidarControl : public Control {
  protected:

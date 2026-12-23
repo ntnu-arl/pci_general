@@ -93,6 +93,8 @@ def _launch_owl(context):
                      "integrated_cloud_timeout": 1.5,
                      "goal_tolerance": settings["goal_tolerance"],
                      "goal_yaw_tolerance": settings["goal_yaw_tolerance"],
+                     "goal_speed_tolerance": 0.10,
+                     "tilt_limit_rad": 0.5235987755982988,  # 30 degrees from upright
                      "odometry_timeout": settings["odometry_timeout"]}],
         remappings=[odometry, ("planner_server", LaunchConfiguration("planner_service")),
                     ("planner_homing_server", "/gbplanner_ros_homing"),

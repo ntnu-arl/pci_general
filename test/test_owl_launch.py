@@ -38,6 +38,14 @@ def setup_scene(owl, **options):
     return owl._launch_owl(context)
 
 
+def test_owl_handoff_and_tilt_guards(owl):
+    for scene in ("default", "forest_trail"):
+        _, _, pci = setup_scene(owl, scene=scene)
+        settings = pci["parameters"][0]
+        assert settings["goal_speed_tolerance"] == 0.1
+        assert settings["tilt_limit_rad"] == pytest.approx(0.5235987756)
+
+
 def test_forest_does_not_change_default(owl):
     default, planner, _ = setup_scene(owl)
     sim, forest, _ = setup_scene(owl, scene="forest_trail")
