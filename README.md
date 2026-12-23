@@ -38,7 +38,7 @@ This branch currently supports simulation paths only. The old ROS 1 launch files
 
 ## Owl input checks
 
-Both Harmonic scene presets set `goal_speed_tolerance` to 0.10 m/s and `tilt_limit_rad` to 30° in radians. PCI waits for slow motion inside the usual position and yaw tolerances before advancing. If the Owl tilts past the limit during motion or planning, PCI reports `tilt_limit`, sends Stop and requires a new command after the Owl is upright. Verify the simulation is safe to continue. These checks require the matching `planner_control_interface` build. Controller gains are unchanged.
+Both Harmonic scene presets set `goal_speed_tolerance` to 0.10 m/s and `tilt_limit_rad` to 30° in radians. PCI waits for slow motion inside the usual position and yaw tolerances before advancing. If the Owl tilts past the limit during motion or planning, PCI reports `tilt_limit`, sends Stop and requires a new command after the Owl is upright. Verify the simulation is safe to continue. Use the matching `planner_control_interface` and `uav_simulator` builds. On excessive tilt the simulated Owl controller independently cancels its position hold and commands zero velocity. Controller gains are unchanged.
 
 The Harmonic launch requires the matching Voxblox server and PCI library. It checks the original header on `/integrated_cloud` against the Owl laser frame and a 1.5 s timeout. Loss of mapped lidar, odometry or controller readiness blocks new commands. An active mission stops and stays idle after input returns. The launch arguments `lidar_topic`, `odometry_topic` and `readiness_topic` allow isolated tests to interrupt the native inputs. They leave Gazebo and the simulated controller on their own topics. See GBPlanner3's `HARMONIC.md` for the four fault scenarios.
 
