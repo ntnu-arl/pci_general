@@ -43,7 +43,7 @@ def _launch_owl(context):
     controller = yaml.safe_load((bringup / "config/sim/uav/uav_controller.yaml").read_text())
     settings = controller["uav_controller"]["ros__parameters"]
     scene = {}
-    bounds = {}
+    planner_overrides = {}
     displays = []
     if LaunchConfiguration("scene").perform(context) == "forest_trail":
         scene = {
@@ -52,13 +52,23 @@ def _launch_owl(context):
         }
         # The surrounding hills return lidar hits but have no physical floor.
         # Leave 3 m inside the 64 x 72 m terrain. Preserve the Owl altitude band.
-        bounds = {
+        planner_overrides = {
             "BoundedSpaceParams.Global.min_val": [-29.0, -33.0, -0.5],
             "BoundedSpaceParams.Global.max_val": [29.0, 33.0, 2.0],
+            # Planning and TSDF updates share an executor. After planning,
+            # integrate the newest pending scan instead of draining old DDS data.
+            "pointcloud_queue_size": 1,
         }
         if (IfCondition(LaunchConfiguration("start_sim")).evaluate(context) and
                 IfCondition(LaunchConfiguration("rviz")).evaluate(context)):
             displays = _forest_rviz(bringup)
+    if IfCondition(LaunchConfiguration("start_sim")).evaluate(context):
+        # spawn_uav.launch.xml inherits this model from the enclosing launch.
+        # Other vehicles and standalone teleoperation use their original SDF.
+        model = share("uav_simulator") / "models/rmf_owl/guarded.sdf"
+        if not model.is_file():
+            raise RuntimeError(f"Missing {model}. Rebuild the ros2/main UAV simulator overlay.")
+        scene["model"] = str(model)
     sim = IncludeLaunchDescription(
         FrontendLaunchDescriptionSource(str(bringup / "launch/sim/uav/uav_sim.launch.xml")),
         launch_arguments={
@@ -79,7 +89,7 @@ def _launch_owl(context):
             {"use_sim_time": True, "behavior_tree_path": str(owl / "bt_xml/main_tree.xml"),
              "FreeFrustumParams.OS064Free.frame_id": "rmf_owl/laser_link/laser",
              "PlanningParams.freespace_cloud_enable": True, "integrator_threads": 4,
-             **bounds},
+             **planner_overrides},
         ],
         remappings=[odometry, ("pointcloud", LaunchConfiguration("lidar_topic")),
                     ("local_navigation_goal", "/move_base_simple/goal")],

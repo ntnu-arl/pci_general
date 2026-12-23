@@ -14,6 +14,9 @@ def owl(tmp_path, monkeypatch):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     config = tmp_path / "config"
+    model = tmp_path / "models/rmf_owl/guarded.sdf"
+    model.parent.mkdir(parents=True)
+    model.touch()
     for name, data in [
         ("gbplanner/uav/rmf_owl/planner_control_interface_config.yaml", {"init_motion": []}),
         ("sim/uav/uav_controller.yaml", {"uav_controller": {"ros__parameters": {
@@ -40,10 +43,20 @@ def setup_scene(owl, **options):
 
 def test_owl_handoff_and_tilt_guards(owl):
     for scene in ("default", "forest_trail"):
-        _, _, pci = setup_scene(owl, scene=scene)
+        sim, _, pci = setup_scene(owl, scene=scene)
+        assert sim["model"].endswith("/models/rmf_owl/guarded.sdf")
         settings = pci["parameters"][0]
         assert settings["goal_speed_tolerance"] == 0.1
         assert settings["tilt_limit_rad"] == pytest.approx(0.5235987756)
+
+
+def test_legacy_overlay_requires_rebuild_only_for_local_sim(owl):
+    sim, _, _ = setup_scene(owl)
+    Path(sim["model"]).unlink()
+    with pytest.raises(RuntimeError, match="Rebuild"):
+        setup_scene(owl)
+    external, _, _ = setup_scene(owl, start_sim="false")
+    assert "model" not in external
 
 
 def test_forest_does_not_change_default(owl):
@@ -57,7 +70,10 @@ def test_forest_does_not_change_default(owl):
     selected = forest["parameters"]
     assert base[:-1] == selected[:-1]
     assert not any(k.startswith("BoundedSpaceParams") for k in base[-1])
+    assert "pointcloud_queue_size" not in base[-1]
+    assert setup_scene(owl, scene="forest_trail")[2]["parameters"][0]["integrated_cloud_timeout"] == 1.5
     assert selected[-1] == {**base[-1],
+                            "pointcloud_queue_size": 1,
                             "BoundedSpaceParams.Global.min_val": [-29.0, -33.0, -0.5],
                             "BoundedSpaceParams.Global.max_val": [29.0, 33.0, 2.0]}
 
