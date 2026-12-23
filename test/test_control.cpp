@@ -3,6 +3,14 @@
 #include <thread>
 #include <limits>
 #include <nav_msgs/msg/odometry.hpp>
+#include <planner_msgs/srv/pci_global.hpp>
+#include <planner_msgs/srv/pci_set_homing_pos.hpp>
+#include <planner_msgs/srv/planner_global.hpp>
+#include <planner_msgs/srv/planner_go_to_waypoint.hpp>
+#include <planner_msgs/srv/planner_set_homing_pos.hpp>
+#include <planner_msgs/srv/planner_set_planning_mode.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 #include <planner_msgs/srv/pci_initialization.hpp>
 #include <planner_msgs/srv/pci_trigger.hpp>
 #include <planner_msgs/srv/planner_srv.hpp>
@@ -591,5 +599,214 @@ TEST_F(Control, TrackingHasAnIndependentDeadline) {
   ASSERT_TRUE(wait([&] { return phase == "tracking_timeout"; }));
   EXPECT_EQ(stops, 1);
   EXPECT_EQ(ids.size(), 1u);
+}
+
+using SetHome = planner_msgs::srv::PlannerSetHomingPos;
+using PciHome = planner_msgs::srv::PciSetHomingPos;
+using Mode = planner_msgs::srv::PlannerSetPlanningMode;
+using Global = planner_msgs::srv::PlannerGlobal;
+using PciGlobal = planner_msgs::srv::PciGlobal;
+using Waypoint = planner_msgs::srv::PlannerGoToWaypoint;
+using Marker = visualization_msgs::msg::Marker;
+using Stamped = geometry_msgs::msg::PoseStamped;
+
+TEST_F(Control, BothHomeAliasesWaitForThePlannerDecision) {
+  auto typed = peer->create_client<PciHome>("pci_set_homing_pos");
+  auto button = peer->create_client<Trigger>("planner_control_interface/std_srvs/set_homing_position_here");
+  ASSERT_TRUE(wait([&] { return typed->service_is_ready() && button->service_is_ready(); }));
+  EXPECT_FALSE(call(typed));
+  int attempts = 0;
+  auto backend = peer->create_service<SetHome>("gbplanner/set_homing_pos",
+      [&](SetHome::Request::SharedPtr, SetHome::Response::SharedPtr response) {
+        response->success = attempts++ == 0;
+      });
+  ASSERT_TRUE(wait([&] { return node->count_services("gbplanner/set_homing_pos") == 1; }));
+  spin(50ms);
+  EXPECT_TRUE(call(button));
+  EXPECT_FALSE(call(typed));
+  EXPECT_EQ(attempts, 2);
+  EXPECT_TRUE(paths.empty());
+}
+
+TEST_F(Control, LateHomeResponseCannotAnswerAnotherRequest) {
+  std::vector<std::shared_ptr<rmw_request_id_t>> pending;
+  auto backend = peer->create_service<SetHome>("gbplanner/set_homing_pos",
+      [&](std::shared_ptr<rmw_request_id_t> id, SetHome::Request::SharedPtr) { pending.push_back(id); });
+  auto typed = peer->create_client<PciHome>("pci_set_homing_pos");
+  ASSERT_TRUE(wait([&] { return typed->service_is_ready(); }));
+  auto first = typed->async_send_request(std::make_shared<PciHome::Request>());
+  ASSERT_TRUE(wait([&] { return pending.size() == 1; }));
+  EXPECT_FALSE(call(typed));
+  ASSERT_TRUE(wait([&] { return first.wait_for(0s) == std::future_status::ready; }));
+  EXPECT_FALSE(first.get()->success);
+  auto second = typed->async_send_request(std::make_shared<PciHome::Request>());
+  ASSERT_TRUE(wait([&] { return pending.size() == 2; }));
+  SetHome::Response response;
+  backend->send_response(*pending.front(), response);
+  spin(40ms);
+  EXPECT_NE(second.wait_for(0s), std::future_status::ready);
+  response.success = true;
+  backend->send_response(*pending.back(), response);
+  ASSERT_TRUE(wait([&] { return second.wait_for(0s) == std::future_status::ready; }));
+  EXPECT_TRUE(second.get()->success);
+  EXPECT_TRUE(paths.empty());
+  EXPECT_EQ(stops, 0);
+}
+
+class ManualControl : public Control {
+ protected:
+  rclcpp::Service<Mode>::SharedPtr mode;
+  rclcpp::Service<Global>::SharedPtr global;
+  rclcpp::Client<PciGlobal>::SharedPtr run;
+  rclcpp::Client<Trigger>::SharedPtr repeat, navigate;
+  std::vector<Global::Request> requests;
+  std::vector<std::shared_ptr<rmw_request_id_t>> response_ids;
+  bool accept_mode = true;
+  int switches = 0;
+
+  void SetUp() override {
+    Control::SetUp();
+    mode = peer->create_service<Mode>("gbplanner/set_planning_trigger_mode",
+        [this](Mode::Request::SharedPtr request, Mode::Response::SharedPtr response) {
+          EXPECT_EQ(request->planning_mode, Mode::Request::K_MANUAL);
+          ++switches;
+          response->success = accept_mode;
+        });
+    global = peer->create_service<Global>("gbplanner/global",
+        [this](std::shared_ptr<rmw_request_id_t> id, Global::Request::SharedPtr request) {
+          EXPECT_EQ(++planned, switches);
+          requests.push_back(*request);
+          response_ids.push_back(id);
+        });
+    run = peer->create_client<PciGlobal>("pci_global");
+    repeat = peer->create_client<Trigger>("planner_control_interface/std_srvs/replan_last_specified_frontier");
+    navigate = peer->create_client<Trigger>("planner_control_interface/std_srvs/go_to_waypoint");
+    ASSERT_TRUE(wait([&] { return run->service_is_ready() && repeat->service_is_ready() &&
+                                 navigate->service_is_ready(); }));
+  }
+  int planned = 0;
+  void sendPath(bool empty = false) {
+    Global::Response reply;
+    if (!empty) {
+      reply.path = {pose.pose.pose, pose.pose.pose};
+      reply.path.back().position.y += 1.0;
+    }
+    global->send_response(*response_ids.back(), reply);
+  }
+};
+
+TEST_F(ManualControl, PreviewAndReplanUseTheOriginalFrontierFields) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  EXPECT_FALSE(call(repeat));
+  PciGlobal::Request request;
+  request.id = -1;
+  EXPECT_FALSE(call(run, request));
+  request.id = 37;
+  request.vel_max = 0.4;
+  EXPECT_FALSE(call(run, request));
+  request.vel_max = 0;
+  request.ignore_time = request.not_check_frontier = request.not_exe_path = true;
+  ASSERT_TRUE(call(run, request));
+  ASSERT_TRUE(wait([&] { return requests.size() == 1; }));
+  EXPECT_EQ(requests.front().id, 37);
+  EXPECT_TRUE(requests.front().ignore_time);
+  EXPECT_TRUE(requests.front().not_check_frontier);
+  EXPECT_FALSE(call(single));
+  sendPath();
+  ASSERT_TRUE(wait([&] { return phase == "preview_complete"; }));
+  EXPECT_EQ(paths.size(), 1u);
+  ASSERT_TRUE(call(repeat));
+  ASSERT_TRUE(wait([&] { return requests.size() == 2; }));
+  EXPECT_EQ(requests.back().id, 37);
+  EXPECT_FALSE(requests.back().ignore_time);
+  EXPECT_FALSE(requests.back().not_check_frontier);
+  sendPath();
+  ASSERT_TRUE(wait([&] { return paths.size() == 2; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  ASSERT_TRUE(wait([&] { return phase == "ready"; }));
+  EXPECT_TRUE(ids.empty());
+  EXPECT_EQ(stops, 0);
+}
+
+TEST_F(ManualControl, StopCancelsManualRepliesAndEmptyPathsNeverTriggerTheTree) {
+  EXPECT_FALSE(call(run));
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(run));
+  ASSERT_TRUE(wait([&] { return requests.size() == 1; }));
+  EXPECT_EQ(requests.front().id, 0);
+  ASSERT_TRUE(call(cancel));
+  sendPath();
+  spin(60ms);
+  EXPECT_EQ(paths.size(), 1u);
+  ASSERT_TRUE(call(run));
+  ASSERT_TRUE(wait([&] { return requests.size() == 2; }));
+  sendPath(true);
+  ASSERT_TRUE(wait([&] { return phase == "no_path"; }));
+  EXPECT_EQ(paths.size(), 1u);
+  EXPECT_EQ(stops, 1);
+  EXPECT_TRUE(ids.empty());
+}
+
+TEST_F(ManualControl, ModeRejectionPreventsDispatch) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  accept_mode = false;
+  ASSERT_TRUE(call(run));
+  ASSERT_TRUE(wait([&] { return phase == "manual_mode_rejected"; }));
+  EXPECT_TRUE(requests.empty());
+  EXPECT_EQ(paths.size(), 1u);
+}
+
+TEST_F(ManualControl, GoalIsStagedTransformedAndCheckedBeforeExecution) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  std::vector<Waypoint::Request> goals;
+  auto server = peer->create_service<Waypoint>("gbplanner/go_to_waypoint",
+      [&](Waypoint::Request::SharedPtr request, Waypoint::Response::SharedPtr response) {
+        goals.push_back(*request);
+        response->path = {pose.pose.pose, request->waypoint.pose};
+      });
+  auto rviz = peer->create_publisher<Stamped>("move_base_simple/goal", 1);
+  auto external = peer->create_publisher<Stamped>("global_planner/waypoint_request", 1);
+  auto tf = peer->create_publisher<tf2_msgs::msg::TFMessage>("tf_static", rclcpp::QoS(1).transient_local());
+  std::vector<Marker> markers;
+  auto vis = peer->create_subscription<Marker>("gbplanner/go_to_waypoint_pose_visualization", 5,
+      [&](const Marker& m) { markers.push_back(m); });
+  ASSERT_TRUE(wait([&] { return rviz->get_subscription_count() && external->get_subscription_count() &&
+                                 vis->get_publisher_count() && tf->get_subscription_count(); }));
+  EXPECT_FALSE(call(navigate));
+  Stamped target;
+  target.header.frame_id = "world";
+  target.pose = pose.pose.pose;
+  rviz->publish(target);
+  ASSERT_TRUE(wait([&] { return markers.size() == 1; }));
+  EXPECT_EQ(markers.back().action, Marker::ADD);
+  target.header.frame_id = "missing";
+  external->publish(target);
+  ASSERT_TRUE(wait([&] { return markers.size() == 2; }));
+  EXPECT_EQ(markers.back().action, Marker::DELETE);
+  EXPECT_FALSE(call(navigate));
+  tf2_msgs::msg::TFMessage frames;
+  auto& transform = frames.transforms.emplace_back();
+  transform.header.frame_id = "world";
+  transform.child_frame_id = "local";
+  transform.transform.translation.y = 3.;
+  transform.transform.rotation.w = 1.;
+  tf->publish(frames);
+  spin(80ms);
+  target.header.frame_id = "local";
+  external->publish(target);
+  ASSERT_TRUE(wait([&] { return markers.size() == 3; }));
+  EXPECT_EQ(markers.back().header.frame_id, "world");
+  EXPECT_DOUBLE_EQ(markers.back().pose.position.z, 2.);
+  EXPECT_DOUBLE_EQ(markers.back().pose.position.y, 3.);
+  EXPECT_EQ(paths.size(), 1u);
+  ASSERT_TRUE(call(navigate));
+  ASSERT_TRUE(wait([&] { return paths.size() == 2; }));
+  ASSERT_EQ(goals.size(), 1u);
+  EXPECT_EQ(switches, 1);
+  EXPECT_TRUE(goals.front().check_collision);
+  EXPECT_EQ(goals.front().waypoint.header.frame_id, "world");
+  EXPECT_DOUBLE_EQ(goals.front().waypoint.pose.position.y, 3.);
+  EXPECT_DOUBLE_EQ(paths.back().poses.back().pose.position.z, 1.5);
+  EXPECT_TRUE(ids.empty());
 }
 }  // namespace

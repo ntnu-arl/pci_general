@@ -24,7 +24,7 @@ Use the Forest Trail preset from the same sourced simulation shell.
 ros2 launch pci_general owl_harmonic.launch.py scene:=forest_trail rviz:=true
 ```
 
-Add `gui:=true` for the Gazebo window. In RViz, press **Initialization** once, wait for a steady hover and integrated lidar, then press **Start Planner**. The preset leaves takeoff under operator control. It centers the RViz view on the forest and uses the original Owl panel.
+Add `gui:=true` for the Gazebo window. In RViz, press **Initialization** once, wait for a steady hover and integrated lidar, then press **Start Planner**. The preset leaves takeoff under operator control. It centers the RViz view on the forest and uses the eight-control Owl panel from the staged Harmonic overlay.
 
 The preset selects `forest_trail.sdf` and its matching Gazebo clock and sensor namespace. The Owl spawns at (2, 26, 1.5) m with zero yaw. The physical terrain spans ±32 m in x and ±36 m in y. The global planning box retains a 3 m inset, with x in [−29, 29] m and y in [−33, 33] m. The original altitude range of [−0.5, 2] m is in world coordinates. Terrain height varies. The planning box limits search and does not provide an independent flight geofence. The distant wooded hills are visual scenery. Check actual odometry and the navigation result before treating a finished tree as arrival.
 
