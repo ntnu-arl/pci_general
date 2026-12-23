@@ -417,27 +417,23 @@ TEST_F(Control, BlockedHomingStopsUntilExplicitRestart) {
   ASSERT_TRUE(wait([&] { return paths.size() == 2 && phase == "tracking"; }));
 }
 
-TEST_F(Control, AutomaticHomingStallStopsWithoutRetryOrArrival) {
+TEST_F(Control, RejectsUnknownStatusWithoutAPath) {
   ASSERT_NO_FATAL_FAILURE(initialize());
   ASSERT_TRUE(call(automatic));
   ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
-  reply(0, 0, Plan::Response::K_HOMING_STALLED);
-  ASSERT_TRUE(wait([&] { return phase == "homing_stalled" && stops == 1; }));
+  reply(0, 0, 6);
+  ASSERT_TRUE(wait([&] { return phase == "invalid_reply" && stops == 1; }));
   spin(100ms);
   EXPECT_EQ(paths.size(), 1u);
   EXPECT_EQ(ids.size(), 1u);
   EXPECT_EQ(stops, 1);
-  ASSERT_TRUE(call(automatic));
-  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
-  reply(1, 0, Plan::Response::K_MANUAL_CUSTOM_PATH);
-  EXPECT_TRUE(wait([&] { return phase == "tree_finished"; }));
 }
 
-TEST_F(Control, RejectsPathOnHomingStall) {
+TEST_F(Control, RejectsPathWithUnknownStatus) {
   ASSERT_NO_FATAL_FAILURE(initialize());
   ASSERT_TRUE(call(automatic));
   ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
-  reply(0, 2, Plan::Response::K_HOMING_STALLED);
+  reply(0, 2, 6);
   ASSERT_TRUE(wait([&] { return phase == "invalid_reply" && stops == 1; }));
   EXPECT_EQ(paths.size(), 1u);
   EXPECT_EQ(ids.size(), 1u);
