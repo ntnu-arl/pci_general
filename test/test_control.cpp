@@ -478,6 +478,57 @@ TEST_F(GroundMode, RepeatedInitializationAndAutomaticRetryAfterThreeEmptyBounds)
   EXPECT_EQ(ids.size(), 5u);
 }
 
+TEST_F(GroundMode, HomingKeepsTheOverrideAcrossThreeDeferredTurns) {
+  ASSERT_TRUE(call(init));
+  ASSERT_TRUE(wait([&] { return paths.size() == 1; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  ASSERT_TRUE(wait([&] { return phase == "ready"; }));
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  reply(0, 6.);
+  ASSERT_TRUE(wait([&] { return paths.size() == 2 && phase == "tracking"; }));
+  ASSERT_TRUE(call(go_home));
+  ASSERT_TRUE(wait([&] { return phase == "home_queued"; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  for (size_t i = 1; i <= 3; ++i) {
+    ASSERT_TRUE(wait([&] { return ids.size() == i + 1; }));
+    EXPECT_EQ(modes.at(i), int(i - 1));
+    reply(i, 0.);
+  }
+  ASSERT_TRUE(wait([&] { return ids.size() == 5 || phase == "no_path"; }));
+  ASSERT_EQ(ids.size(), 5u);
+  EXPECT_EQ(modes.back(), 0);
+  EXPECT_EQ(overrides, 1);
+  EXPECT_EQ(stops, 0);
+  reply(4, -6.);
+  ASSERT_TRUE(wait([&] { return paths.size() == 3 && phase == "tracking_home"; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  ASSERT_TRUE(wait([&] { return ids.size() == 6; }));
+  reply(5, 0., Plan::Response::K_MANUAL_CUSTOM_PATH);
+  ASSERT_TRUE(wait([&] { return phase == "tree_finished"; }));
+  spin(100ms);
+  EXPECT_EQ(ids.size(), 6u);
+  EXPECT_EQ(overrides, 1);
+}
+
+TEST_F(GroundMode, EmptyManualReplyEndsAutomaticPlanningAtTheThirdBound) {
+  ASSERT_TRUE(call(init));
+  ASSERT_TRUE(wait([&] { return paths.size() == 1; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  ASSERT_TRUE(wait([&] { return phase == "ready"; }));
+  ASSERT_TRUE(call(automatic));
+  for (size_t i = 0; i < 3; ++i) {
+    ASSERT_TRUE(wait([&] { return ids.size() == i + 1; }));
+    EXPECT_EQ(modes.at(i), int(i));
+    reply(i, 0., i == 2 ? Plan::Response::K_MANUAL_CUSTOM_PATH : Plan::Response::K_FORWARD);
+  }
+  ASSERT_TRUE(wait([&] { return phase == "tree_finished"; }));
+  spin(100ms);
+  EXPECT_EQ(ids.size(), 3u);
+  EXPECT_EQ(paths.size(), 1u);
+  EXPECT_EQ(overrides, 0);
+}
+
 TEST_F(Control, InitializationAndBoundedRetry) {
   EXPECT_FALSE(call(single));
   ASSERT_NO_FATAL_FAILURE(initialize());
