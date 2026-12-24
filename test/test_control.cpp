@@ -4,6 +4,15 @@
 #include <limits>
 #include <nav_msgs/msg/odometry.hpp>
 #include <planner_msgs/srv/pci_global.hpp>
+#include <planner_msgs/srv/pci_geofence.hpp>
+#include <planner_msgs/srv/pci_search.hpp>
+#include <planner_msgs/srv/pci_to_waypoint.hpp>
+#include <planner_msgs/srv/planner_geofence.hpp>
+#include <planner_msgs/srv/planner_request_path.hpp>
+#include <planner_msgs/srv/planner_search.hpp>
+#include <planner_semantic_msgs/msg/semantic_point.hpp>
+#include <visualization_msgs/msg/interactive_marker_feedback.hpp>
+#include <visualization_msgs/srv/get_interactive_markers.hpp>
 #include <planner_msgs/srv/pci_set_homing_pos.hpp>
 #include <planner_msgs/srv/planner_global.hpp>
 #include <planner_msgs/srv/planner_go_to_waypoint.hpp>
@@ -808,5 +817,211 @@ TEST_F(ManualControl, GoalIsStagedTransformedAndCheckedBeforeExecution) {
   EXPECT_DOUBLE_EQ(goals.front().waypoint.pose.position.y, 3.);
   EXPECT_DOUBLE_EQ(paths.back().poses.back().pose.position.z, 1.5);
   EXPECT_TRUE(ids.empty());
+}
+
+TEST_F(ManualControl, DirectWaypointAndAbsoluteYawUseOnlyTheTracker) {
+  using Direct = planner_msgs::srv::PciToWaypoint;
+  auto direct = peer->create_client<Direct>("pci_to_waypoint");
+  auto rotate = peer->create_client<Trigger>("pci_rotate_180_trigger");
+  ASSERT_TRUE(wait([&] { return direct->service_is_ready() && rotate->service_is_ready(); }));
+  EXPECT_FALSE(call(rotate));
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  auto req = std::make_shared<Direct::Request>();
+  req->header.frame_id = "other";
+  req->waypoint = pose.pose.pose;
+  req->waypoint.position.y = 0.75;
+  req->waypoint.orientation.z = std::sin(.5);
+  req->waypoint.orientation.w = std::cos(.5);
+  auto rejected = direct->async_send_request(req);
+  ASSERT_TRUE(wait([&] { return rejected.wait_for(0s) == std::future_status::ready; }));
+  EXPECT_EQ(switches, 0);
+  req->header.frame_id = "world";
+  auto accepted = direct->async_send_request(req);
+  ASSERT_TRUE(wait([&] { return accepted.wait_for(0s) == std::future_status::ready && paths.size() == 2; }));
+  ASSERT_EQ(paths.back().poses.size(), 2u);
+  EXPECT_EQ(paths.back().poses.back().pose, req->waypoint);
+  EXPECT_FALSE(call(rotate));
+  pose.pose.pose = req->waypoint;
+  ASSERT_TRUE(wait([&] { return phase == "ready"; }));
+  ASSERT_TRUE(call(rotate));
+  ASSERT_TRUE(wait([&] { return paths.size() == 3; }));
+  const auto& goal = paths.back().poses.back().pose;
+  EXPECT_EQ(goal.position, req->waypoint.position);
+  EXPECT_DOUBLE_EQ(goal.orientation.z, 1.);
+  EXPECT_DOUBLE_EQ(goal.orientation.w, 0.);
+  EXPECT_EQ(switches, 2);
+  EXPECT_TRUE(ids.empty());
+}
+
+TEST_F(ManualControl, GateRetriesEmptyReplyAndInspectionUsesItsOwnService) {
+  using Gate = planner_msgs::srv::PlannerRequestPath;
+  int attempts = 0, inspections = 0;
+  auto passage = peer->create_service<Gate>("gbplanner/passing_gate",
+      [&](Gate::Request::SharedPtr, Gate::Response::SharedPtr res) {
+        if (++attempts > 1) {
+          res->path = {pose.pose.pose, pose.pose.pose};
+          res->path.back().position.x += 1.;
+        }
+      });
+  auto inspect = peer->create_service<Plan>("gbplanner/get_inspection_path",
+      [&](Plan::Request::SharedPtr req, Plan::Response::SharedPtr res) {
+        ++inspections;
+        EXPECT_EQ(req->header.frame_id, "world");
+        EXPECT_GT(req->header.stamp.sec, 0);
+        EXPECT_EQ(req->bound_mode, 0);
+        res->path = {pose.pose.pose, pose.pose.pose};
+        res->path.back().position.y += 1.;
+      });
+  const std::string prefix = "planner_control_interface/std_srvs/";
+  auto gate = peer->create_client<Trigger>(prefix + "pass_gate");
+  auto view = peer->create_client<Trigger>(prefix + "inspection_srv_trigger");
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(gate));
+  ASSERT_TRUE(wait([&] { return phase == "no_path"; }));
+  ASSERT_TRUE(call(gate));
+  ASSERT_TRUE(wait([&] { return paths.size() == 2; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  ASSERT_TRUE(wait([&] { return phase == "ready"; }));
+  EXPECT_FALSE(call(gate));
+  ASSERT_TRUE(call(view));
+  EXPECT_FALSE(call(view));
+  ASSERT_TRUE(wait([&] { return paths.size() == 3; }));
+  EXPECT_EQ(attempts, 2);
+  EXPECT_EQ(switches, 2);
+  EXPECT_EQ(inspections, 1);
+  EXPECT_TRUE(ids.empty());
+}
+
+TEST_F(Control, RectangleForwardingRequiresABackendAndPreservesItsResult) {
+  using In = planner_msgs::srv::PciGeofence;
+  using Out = planner_msgs::srv::PlannerGeofence;
+  auto client = peer->create_client<In>("pci_geofence");
+  ASSERT_TRUE(wait([&] { return client->service_is_ready(); }));
+  In::Request req;
+  req.rectangles.resize(1);
+  req.rectangles.front().center.x = 12.3;
+  req.rectangles.front().size.y = 3.;
+  EXPECT_FALSE(call(client, req));
+  int received = 0;
+  auto backend = peer->create_service<Out>("gbplanner/geofence",
+      [&](Out::Request::SharedPtr in, Out::Response::SharedPtr out) {
+        EXPECT_EQ(in->rectangles, req.rectangles);
+        out->success = ++received == 1;
+      });
+  spin(80ms);
+  EXPECT_TRUE(call(client, req));
+  EXPECT_FALSE(call(client, req));
+  EXPECT_EQ(received, 2);
+  EXPECT_TRUE(paths.empty());
+}
+
+using Feedback = visualization_msgs::msg::InteractiveMarkerFeedback;
+using GetMarkers = visualization_msgs::srv::GetInteractiveMarkers;
+TEST_F(ManualControl, SearchUsesMarkerFeedbackAndHonorsPreviewAndBounds) {
+  using In = planner_msgs::srv::PciSearch;
+  using Out = planner_msgs::srv::PlannerSearch;
+  auto client = peer->create_client<In>("pci_search");
+  auto get = peer->create_client<GetMarkers>("waypoints/get_interactive_markers");
+  auto feedback = peer->create_publisher<Feedback>("waypoints/feedback", 10);
+  std::vector<Out::Request> queries;
+  auto backend = peer->create_service<Out>("gbplanner/search",
+      [&](Out::Request::SharedPtr req, Out::Response::SharedPtr res) {
+        queries.push_back(*req);
+        res->success = true;
+        res->path = {req->use_current_state ? pose.pose.pose : req->source, req->target};
+      });
+  ASSERT_TRUE(wait([&] { return client->service_is_ready() && get->service_is_ready() &&
+                                  feedback->get_subscription_count(); }));
+  auto initial = get->async_send_request(std::make_shared<GetMarkers::Request>());
+  ASSERT_TRUE(wait([&] { return initial.wait_for(0s) == std::future_status::ready; }));
+  auto markers = initial.get()->markers;
+  ASSERT_EQ(markers.size(), 2u);
+  for (const auto& m : markers) {
+    EXPECT_EQ(m.header.frame_id, "world");
+    EXPECT_DOUBLE_EQ(m.pose.position.z, 1.5);
+    Feedback event;
+    event.header = m.header;
+    event.marker_name = m.name;
+    event.client_id = "test";
+    event.event_type = Feedback::POSE_UPDATE;
+    event.pose = m.pose;
+    event.pose.position.x = m.name == "wp_source" ? 3. : 4.;
+    feedback->publish(event);
+    spin(40ms);
+  }
+  In::Request req;
+  req.not_exe_path = true;
+  req.bound_mode = In::Request::K_NO_BOUND;
+  EXPECT_FALSE(call(client, req));
+  req.bound_mode = In::Request::K_RELAXED_BOUND;
+  ASSERT_TRUE(call(client, req));
+  ASSERT_TRUE(wait([&] { return phase == "preview_complete"; }));
+  ASSERT_EQ(queries.size(), 1u);
+  EXPECT_FALSE(queries.front().use_current_state);
+  EXPECT_EQ(queries.front().bound_mode, req.bound_mode);
+  EXPECT_EQ(queries.front().header.frame_id, "world");
+  EXPECT_GT(queries.front().header.stamp.sec, 0);
+  EXPECT_DOUBLE_EQ(queries.front().source.position.x, 3.);
+  EXPECT_DOUBLE_EQ(queries.front().target.position.x, 4.);
+  EXPECT_TRUE(paths.empty());
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  req.not_exe_path = false;
+  ASSERT_TRUE(call(client, req));
+  ASSERT_TRUE(wait([&] { return phase == "invalid_path"; }));
+  EXPECT_EQ(paths.size(), 1u);
+  req.use_current_state = true;
+  ASSERT_TRUE(call(client, req));
+  ASSERT_TRUE(wait([&] { return paths.size() == 2; }));
+  EXPECT_EQ(switches, 3);
+  EXPECT_TRUE(queries.back().use_current_state);
+  EXPECT_DOUBLE_EQ(paths.back().poses.back().pose.position.x, 4.);
+  EXPECT_TRUE(ids.empty());
+}
+
+TEST_F(Control, SemanticMenuPublishesOnlyOnAcceptAndFollowsRobotAfterFiveMeters) {
+  using Point = planner_semantic_msgs::msg::SemanticPoint;
+  auto get = peer->create_client<GetMarkers>("semantics/get_interactive_markers");
+  auto feedback = peer->create_publisher<Feedback>("semantics/feedback", 5);
+  std::vector<Point> received;
+  auto sub = peer->create_subscription<Point>("semantic_location", 5,
+      [&](const Point& msg) { received.push_back(msg); });
+  ASSERT_TRUE(wait([&] { return get->service_is_ready() && feedback->get_subscription_count() &&
+                                sub->get_publisher_count(); }));
+  auto initial = get->async_send_request(std::make_shared<GetMarkers::Request>());
+  ASSERT_TRUE(wait([&] { return initial.wait_for(0s) == std::future_status::ready; }));
+  auto markers = initial.get()->markers;
+  ASSERT_EQ(markers.size(), 1u);
+  const auto& m = markers.front();
+  ASSERT_EQ(m.name, "semantic");
+  ASSERT_EQ(m.menu_entries.size(), 4u);
+  auto select = [&](const std::string& title) {
+    Feedback event;
+    event.header = m.header;
+    event.marker_name = m.name;
+    event.client_id = "test";
+    event.event_type = Feedback::MENU_SELECT;
+    for (const auto& entry : m.menu_entries) {
+      if (entry.title.find(title) != std::string::npos) event.menu_entry_id = entry.id;
+    }
+    ASSERT_NE(event.menu_entry_id, 0u);
+    feedback->publish(event);
+    spin(60ms);
+  };
+  select("Stairs");
+  EXPECT_TRUE(received.empty());
+  select("Accept");
+  ASSERT_EQ(received.size(), 1u);
+  EXPECT_FLOAT_EQ(received.front().point.x, 1.5f);
+  EXPECT_EQ(received.front().type.value, Point::_type_type::K_STAIRCASE);
+  pose.pose.pose.position.x = 6.;
+  spin(60ms);
+  select("Door");
+  ASSERT_EQ(received.size(), 1u);
+  select("Accept");
+  ASSERT_EQ(received.size(), 2u);
+  EXPECT_EQ(received.back().header.frame_id, "world");
+  EXPECT_FLOAT_EQ(received.back().point.x, 6.f);
+  EXPECT_EQ(received.back().type.value, Point::_type_type::K_DOOR);
+  EXPECT_TRUE(paths.empty());
 }
 }  // namespace

@@ -28,13 +28,19 @@ Add `gui:=true` for the Gazebo window. In RViz, press **Initialization** once, w
 
 The preset selects `forest_trail.sdf` and its matching Gazebo clock and sensor namespace. The Owl spawns at (2, 26, 1.5) m with zero yaw. The physical terrain spans ±32 m in x and ±36 m in y. The global planning box retains a 3 m inset, with x in [−29, 29] m and y in [−33, 33] m. The original altitude range of [−0.5, 2] m is in world coordinates. Terrain height varies. The planning box limits search and does not provide an independent flight geofence. The distant wooded hills are visual scenery. Check actual odometry and the navigation result before treating a finished tree as arrival.
 
+## Manual controls
+
+The matching PCI library exposes the 19 original Owl application service names. **Run Global** and **Plan to Waypoint** request one route from the planner. PCI also supports set-home aliases, interactive search, semantic points, direct setpoints, absolute yaw, gate and inspection requests. See the matching GBPlanner3 `planner_control_interface/README.md` for the individual request and response rules. An acknowledged request can still yield no route. The Owl profile has no rectangle geofence backend. Never assume a rectangle was applied when that service returns false.
+
+Direct waypoints and absolute yaw publish a two-pose path without asking the planner for a collision check. The in-process tests exercise this distinction, marker feedback and menu selection, gate retry, inspection forwarding, geofence availability and manual cancellation. The simulation launch still requires a mapped, initialized Owl for execution.
+
 ## Blocked homing
 
 The native PCI retries empty nonterminal replies at bounds 0, 1 and 2. A third refusal issues Stop and leaves PCI idle until a new request. Empty terminal replies must also report the active bound. The [mock tracker tests](test/test_control.cpp) cover two blocked returns, a fresh single request after the stops, and a mismatched terminal reply. The companion GBPlanner3 checkout contains the recorded map and RViz test procedures in `HARMONIC.md` and `ci/comparison/README.md`.
 
 ## Scope
 
-This branch currently supports simulation paths only. The old ROS 1 launch files and hardware settings are retained as reference and excluded from the Jazzy installation. Hardware-specific MAV trajectories, Matrice battery conversion, camera commands, manual frontier selection, external path following and UGV behavior need separate ports. The [integration tests](test/test_control.cpp) use in-process ROS services with a controlled clock and a mock path subscriber. They do not start Gazebo.
+This branch currently supports simulation paths only. The old ROS 1 launch files and hardware settings are retained as reference and excluded from the Jazzy installation. Hardware-specific MAV trajectories, Matrice battery conversion, camera commands, external path following and UGV behavior need separate ports. The [integration tests](test/test_control.cpp) use in-process ROS services with a controlled clock and a mock path subscriber. They do not start Gazebo.
 
 ## Owl input checks
 
