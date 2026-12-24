@@ -529,6 +529,29 @@ TEST_F(GroundMode, EmptyManualReplyEndsAutomaticPlanningAtTheThirdBound) {
   EXPECT_EQ(overrides, 0);
 }
 
+TEST_F(Control, AutomaticFlightKeepsTheTreeActiveAfterThreeEmptyBounds) {
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  for (size_t i = 0; i < 3; ++i) {
+    ASSERT_TRUE(wait([&] { return ids.size() == i + 1; }));
+    EXPECT_EQ(modes.at(i), static_cast<int>(i));
+    reply(i, 0.);
+  }
+  ASSERT_TRUE(wait([&] { return ids.size() == 4 || phase == "no_path"; }));
+  ASSERT_EQ(ids.size(), 4u);
+  EXPECT_EQ(modes.back(), Plan::Request::K_EXTENDED_BOUND);
+  EXPECT_EQ(stops, 0);
+  EXPECT_EQ(paths.size(), 1u);  // No movement from the empty replies.
+  reply(3, 2.);
+  ASSERT_TRUE(wait([&] { return paths.size() == 2 && phase == "tracking"; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  ASSERT_TRUE(wait([&] { return ids.size() == 5; }));
+  reply(4, 0., Plan::Response::K_MANUAL_CUSTOM_PATH);
+  ASSERT_TRUE(wait([&] { return phase == "tree_finished"; }));
+  spin(80ms);
+  EXPECT_EQ(ids.size(), 5u);
+}
+
 TEST_F(Control, InitializationAndBoundedRetry) {
   EXPECT_FALSE(call(single));
   ASSERT_NO_FATAL_FAILURE(initialize());
