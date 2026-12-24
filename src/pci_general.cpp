@@ -16,14 +16,19 @@ PCIGeneral::PCIGeneral(const rclcpp::Node::SharedPtr& node) : node_(node) {
   if (!node_->get_parameter("use_sim_time").as_bool()) {
     throw std::invalid_argument("The Harmonic path adapter requires use_sim_time");
   }
-  // Owl initialization offsets from docker/main. The controller owns velocity limits.
+  ground_robot_ = node_->declare_parameter("ground_robot", std::string());
+  const bool ground = !ground_robot_.empty();
+  if (ground && ground_robot_ != "smb" && ground_robot_ != "scout_mini" && ground_robot_ != "b2")
+    throw std::invalid_argument("Unknown Harmonic ground vehicle");
+  // Initialization offsets from docker/main. The controller owns velocity limits.
   takeoff_ = node_->declare_parameter("init_motion.z_takeoff", 1.7);
   drop_ = node_->declare_parameter("init_motion.z_drop", 0.2);
   forward_ = node_->declare_parameter("init_motion.x_forward", 0.5);
   goal_tolerance_ = node_->declare_parameter("goal_tolerance", 0.3);
   yaw_tolerance_ = node_->declare_parameter("goal_yaw_tolerance", 0.35);
   if (!std::isfinite(takeoff_ + drop_ + forward_ + goal_tolerance_ + yaw_tolerance_) ||
-      takeoff_ <= 0 || drop_ < 0 || drop_ >= takeoff_ || forward_ < 0 ||
+      (ground ? (takeoff_ != 0 || drop_ != 0 || forward_ <= 0) :
+                (takeoff_ <= 0 || drop_ < 0 || drop_ >= takeoff_ || forward_ < 0)) ||
       goal_tolerance_ <= 0 || yaw_tolerance_ <= 0) {
     throw std::invalid_argument("Invalid initialization offsets or tracker tolerances");
   }
@@ -42,17 +47,56 @@ PCIGeneral::PCIGeneral(const rclcpp::Node::SharedPtr& node) : node_(node) {
           camera_time_ = std::chrono::steady_clock::now();
         });
   }
-  readiness_ = node_->create_subscription<std_msgs::msg::Bool>(
-      "controller/ready", rclcpp::QoS(1).transient_local(),
-      [this](const std_msgs::msg::Bool& message) {
-        path_mode_ = message.data;
-        heartbeat_ = std::chrono::steady_clock::now();
-      });
+  if (ground) {
+    if (ground_robot_ == "b2") {
+      walking_ = node_->create_subscription<std_msgs::msg::String>(
+          "/b2/simulation/walking_state", 1, [this](const std_msgs::msg::String& state) {
+            upright_ = state.data == "standing" || state.data == "walking";
+            walking_time_ = std::chrono::steady_clock::now();
+          });
+    }
+    // Require the planner to acknowledge a newly decoded, correctly framed grid.
+    terrain_ = node_->create_subscription<std_msgs::msg::Header>(
+        "integrated_elevation", 1, [this](const std_msgs::msg::Header& h) {
+          if (h.frame_id != (walking_ ? "odom" : ground_robot_ + "/odom") || h.stamp.sec < 0 ||
+              h.stamp.nanosec >= 1000000000u) return;
+          const int64_t stamp = rclcpp::Time(h.stamp).nanoseconds();
+          const int64_t now = node_->now().nanoseconds();
+          if (stamp <= 0 || std::abs(now - stamp) > 1500000000LL ||
+              (stamp <= terrain_stamp_ && now >= terrain_stamp_)) return;
+          terrain_stamp_ = stamp;
+          heartbeat_ = std::chrono::steady_clock::now();
+        });
+  } else {
+    readiness_ = node_->create_subscription<std_msgs::msg::Bool>(
+        "controller/ready", rclcpp::QoS(1).transient_local(),
+        [this](const std_msgs::msg::Bool& message) {
+          path_mode_ = message.data;
+          heartbeat_ = std::chrono::steady_clock::now();
+        });
+  }
   path_ = node_->create_publisher<nav_msgs::msg::Path>("gbplanner_path", 1);
   homing_ = node_->create_publisher<std_msgs::msg::Bool>("gbplanner_is_homing", 1);
 }
 
 bool PCIGeneral::ready() const {
+  if (terrain_) {
+    if (walking_ && (!upright_ || walking_->get_publisher_count() != 1 ||
+        std::chrono::steady_clock::now() - walking_time_ >= std::chrono::milliseconds(1500))) return false;
+    if (!node_->get_clock()->ros_time_is_active() || terrain_stamp_ <= 0 ||
+        terrain_->get_publisher_count() != 1 ||
+        std::abs(node_->now().nanoseconds() - terrain_stamp_) > 1500000000LL ||
+        std::chrono::steady_clock::now() - heartbeat_ >= std::chrono::milliseconds(1500)) return false;
+    // RViz and test probes can also subscribe to a route. Check the actual tracker.
+    const auto tracked = [this](const std::string& topic) {
+      auto endpoints = node_->get_subscriptions_info_by_topic(topic);
+      return std::count_if(endpoints.begin(), endpoints.end(), [this](const auto& endpoint) {
+        return endpoint.node_namespace() == (walking_ ? "/" : "/" + ground_robot_) &&
+               endpoint.node_name() == ground_robot_ + "_path_tracker";
+      }) == 1;
+    };
+    return tracked(path_->get_topic_name()) && tracked("/" + ground_robot_ + "/stop_path");
+  }
   // The upstream controller announces autonomous path mode every 500 ms.
   if (camera_ && (camera_time_ == std::chrono::steady_clock::time_point{} ||
       camera_->get_publisher_count() != 1 ||
@@ -65,6 +109,10 @@ bool PCIGeneral::ready() const {
 Path PCIGeneral::initialization(const Pose& start) const {
   Path path{start};
   Pose target = start;
+  if (terrain_) {
+    target.position.x += forward_;
+    return {start, target};
+  }
   target.position.z += takeoff_;
   path.push_back(target);
   target.position.z -= drop_;

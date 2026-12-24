@@ -1,4 +1,10 @@
-# PCI General for the Harmonic Owl
+# PCI General for Gazebo Harmonic
+
+## Ground vehicles
+
+Build the matching GBPlanner3 checkpoint using its `ci/ground/README.md` guide. Run `ros2 launch pci_general ground_harmonic.launch.py platform:=smb rviz:=true`. Choose `scout_mini` or `b2` for the other platforms. This adapter sends paths to the simulator's own trackers. It checks terrain and lidar freshness, path and stop subscriptions, odometry, and the B2 walking state when applicable. Wait for the vehicle to settle after each Initialization move. Check the elevation grid under the footprint before pressing Start Planner.
+
+## Owl
 
 On `ros2/main` this package implements the aerial path adapter for the simulator pinned by [GBPlanner3 docker/main](https://github.com/ntnu-arl/gbplanner3/tree/5785d3709bcb725e843d80c6cebfe95e8f2a282a). It links the native `planner_control_interface`. The matching GBPlanner3 checkout contains `HARMONIC.md`, `ci/harmonic.repos`, `ci/harmonic.sh` and the mission recorder.
 

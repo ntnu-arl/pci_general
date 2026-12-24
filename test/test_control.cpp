@@ -73,6 +73,7 @@ class Control : public testing::Test {
   Odom pose;
   bool streaming = true;
   bool require_map = false;
+  bool ground_mode = false;
   bool owl_guards = false;
   bool camera_pitch = false;
   bool sensing = false;
@@ -82,6 +83,7 @@ class Control : public testing::Test {
     rclcpp::NodeOptions options;
     options.parameter_overrides({{"use_sim_time", true}, {"request_timeout", 0.45},
         {"odometry_timeout", 0.25}, {"tracking_timeout", 1.5}});
+    if (ground_mode) options.append_parameter_override("robot_type", "kGround");
     if (camera_pitch) options.append_parameter_override("camera_pitch_control", true);
     if (owl_guards) {
       options.append_parameter_override("goal_speed_tolerance", 0.1);
@@ -435,6 +437,45 @@ TEST_F(LidarControl, FreshScanContinuesTreeAndStopCancelsWaitingBound) {
   EXPECT_EQ(ids.size(), 2u);
   EXPECT_EQ(paths.size(), 1u);
   EXPECT_EQ(stops, 1);
+}
+
+// Exercise PCI sequencing independently of the simulated vehicle's tracker.
+class GroundMode : public Control {
+ protected:
+  void SetUp() override {
+    ground_mode = true;
+    require_map = true;
+    sensing = true;
+    Control::SetUp();
+  }
+};
+
+TEST_F(GroundMode, RepeatedInitializationAndAutomaticRetryAfterThreeEmptyBounds) {
+  for (size_t sweep = 1; sweep <= 2; ++sweep) {
+    ASSERT_TRUE(call(init));
+    ASSERT_TRUE(wait([&] { return paths.size() == sweep; }));
+    pose.pose.pose = paths.back().poses.back().pose;
+    ASSERT_TRUE(wait([&] { return phase == "ready"; }));
+  }
+  ASSERT_TRUE(call(automatic));
+  for (size_t i = 0; i < 3; ++i) {
+    ASSERT_TRUE(wait([&] { return ids.size() == i + 1; }));
+    EXPECT_EQ(modes.at(i), int(i));
+    reply(i, 0);
+  }
+  ASSERT_TRUE(wait([&] { return ids.size() == 4; }));
+  EXPECT_EQ(modes.at(3), 0);
+  EXPECT_EQ(paths.size(), 2u);
+  reply(3, 2.);
+  ASSERT_TRUE(wait([&] { return paths.size() == 3 && phase == "tracking"; }));
+  ASSERT_TRUE(call(cancel));
+  ASSERT_TRUE(wait([&] { return phase == "stopped"; }));
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 5; }));
+  reply(4, 0., Plan::Response::K_HOMING);
+  ASSERT_TRUE(wait([&] { return phase == "tree_finished"; }));
+  spin(80ms);
+  EXPECT_EQ(ids.size(), 5u);
 }
 
 TEST_F(Control, InitializationAndBoundedRetry) {

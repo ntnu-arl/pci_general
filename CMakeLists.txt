@@ -17,7 +17,7 @@ ament_target_dependencies(owl_tracker geometry_msgs nav_msgs rclcpp std_msgs sen
 add_executable(pci_general_ros_node src/pci_general_ros_node.cpp)
 target_link_libraries(pci_general_ros_node PRIVATE owl_tracker)
 install(TARGETS pci_general_ros_node DESTINATION lib/${PROJECT_NAME})
-install(FILES launch/owl_harmonic.launch.py launch/inspection_harmonic.launch.py DESTINATION share/${PROJECT_NAME}/launch)
+install(FILES launch/owl_harmonic.launch.py launch/inspection_harmonic.launch.py launch/ground_harmonic.launch.py DESTINATION share/${PROJECT_NAME}/launch)
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
