@@ -392,6 +392,27 @@ TEST_F(LidarControl, BoundRetryNeedsAScanCapturedAfterTheDecision) {
   EXPECT_EQ(stops, 0);
 }
 
+TEST_F(LidarControl, ArrivalBeforeNextScanDefersAutomaticReplanning) {
+  sensing = true;
+  spin(40ms);
+  ASSERT_NO_FATAL_FAILURE(initialize());
+  ASSERT_TRUE(call(automatic));
+  ASSERT_TRUE(wait([&] { return ids.size() == 1; }));
+  sensing = false;
+  reply(0, .01);
+  ASSERT_TRUE(wait([&] { return phase == "tracking"; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  ASSERT_TRUE(wait([&] { return phase == "planning_0"; }));
+  spin(40ms);
+  EXPECT_EQ(ids.size(), 1u);
+  sensing = true;
+  ASSERT_TRUE(wait([&] { return ids.size() == 2; }));
+  EXPECT_EQ(modes.back(), Plan::Request::K_EXTENDED_BOUND);
+  EXPECT_EQ(stops, 0);
+  ASSERT_TRUE(call(cancel));
+  ASSERT_TRUE(wait([&] { return phase == "stopped"; }));
+}
+
 TEST_F(LidarControl, ClockSkewCannotReuseTheLastMappedScan) {
   sensing = true;
   spin(40ms);
