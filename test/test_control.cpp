@@ -74,6 +74,7 @@ class Control : public testing::Test {
   bool streaming = true;
   bool require_map = false;
   bool owl_guards = false;
+  bool camera_pitch = false;
   bool sensing = false;
   rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr integrated;
 
@@ -81,6 +82,7 @@ class Control : public testing::Test {
     rclcpp::NodeOptions options;
     options.parameter_overrides({{"use_sim_time", true}, {"request_timeout", 0.45},
         {"odometry_timeout", 0.25}, {"tracking_timeout", 1.5}});
+    if (camera_pitch) options.append_parameter_override("camera_pitch_control", true);
     if (owl_guards) {
       options.append_parameter_override("goal_speed_tolerance", 0.1);
       options.append_parameter_override("tilt_limit_rad", 0.5235987755982988);
@@ -201,6 +203,44 @@ class Control : public testing::Test {
     planner->send_response(*ids.at(index), response);
   }
 };
+
+class CargoControl : public Control {
+ protected:
+  void SetUp() override {
+    camera_pitch = true;
+    Control::SetUp();
+  }
+};
+
+TEST_F(CargoControl, RequiresFreshCameraFeedbackAndMatchingFinalPitch) {
+  using Joint = sensor_msgs::msg::JointState;
+  auto camera = peer->create_publisher<Joint>("cam_pitch", 1);
+  ASSERT_TRUE(wait([&] { return camera->get_subscription_count() == 1; }));
+  Joint joint;
+  joint.name = {"other"};
+  joint.position = {0.};
+  camera->publish(joint);
+  spin(30ms);
+  EXPECT_FALSE(call(init));
+  joint.name.push_back("camera_joint_pitch");
+  joint.position.push_back(std::numeric_limits<double>::quiet_NaN());
+  camera->publish(joint);
+  spin(30ms);
+  EXPECT_FALSE(call(init));
+  joint.position.back() = .25;
+  camera->publish(joint);
+  spin(30ms);
+  ASSERT_TRUE(call(init));
+  ASSERT_TRUE(wait([&] { return paths.size() == 1; }));
+  pose.pose.pose = paths.back().poses.back().pose;
+  spin(90ms);
+  EXPECT_EQ(phase, "initializing");
+  joint.position.back() = -.19;
+  camera->publish(joint);
+  ASSERT_TRUE(wait([&] { return phase == "ready"; }));
+  spin(1550ms);
+  EXPECT_FALSE(call(single));
+}
 
 class OwlControl : public Control {
  protected:

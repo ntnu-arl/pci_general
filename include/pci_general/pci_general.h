@@ -1,6 +1,7 @@
 #pragma once
 
 #include <nav_msgs/msg/path.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <planner_control_interface/planner_control_interface.h>
 #include <std_msgs/msg/bool.hpp>
 
@@ -19,6 +20,9 @@ class PCIGeneral final : public PCIManager {
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr homing_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr readiness_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr camera_;
+  double camera_pitch_ = 0., pitch_tolerance_ = 0.;
+  std::chrono::steady_clock::time_point camera_time_{};
   bool path_mode_ = false;
   std::chrono::steady_clock::time_point heartbeat_;
   double takeoff_, drop_, forward_, goal_tolerance_, yaw_tolerance_;

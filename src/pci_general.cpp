@@ -1,5 +1,6 @@
 #include "pci_general/pci_general.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -26,6 +27,21 @@ PCIGeneral::PCIGeneral(const rclcpp::Node::SharedPtr& node) : node_(node) {
       goal_tolerance_ <= 0 || yaw_tolerance_ <= 0) {
     throw std::invalid_argument("Invalid initialization offsets or tracker tolerances");
   }
+  if (node_->declare_parameter("camera_pitch_control", false)) {
+    pitch_tolerance_ = node_->declare_parameter("path_progression_pitch_thr", 0.2);
+    if (!std::isfinite(pitch_tolerance_) || pitch_tolerance_ <= 0.)
+      throw std::invalid_argument("Invalid camera pitch tolerance");
+    camera_ = node_->create_subscription<sensor_msgs::msg::JointState>(
+        "cam_pitch", rclcpp::SensorDataQoS().keep_last(1),
+        [this](const sensor_msgs::msg::JointState& state) {
+          const auto joint = std::find(state.name.begin(), state.name.end(), "camera_joint_pitch");
+          if (joint == state.name.end()) return;
+          const auto index = static_cast<size_t>(joint - state.name.begin());
+          if (index >= state.position.size() || !std::isfinite(state.position[index])) return;
+          camera_pitch_ = state.position[index];
+          camera_time_ = std::chrono::steady_clock::now();
+        });
+  }
   readiness_ = node_->create_subscription<std_msgs::msg::Bool>(
       "controller/ready", rclcpp::QoS(1).transient_local(),
       [this](const std_msgs::msg::Bool& message) {
@@ -38,6 +54,9 @@ PCIGeneral::PCIGeneral(const rclcpp::Node::SharedPtr& node) : node_(node) {
 
 bool PCIGeneral::ready() const {
   // The upstream controller announces autonomous path mode every 500 ms.
+  if (camera_ && (camera_time_ == std::chrono::steady_clock::time_point{} ||
+      camera_->get_publisher_count() != 1 ||
+      std::chrono::steady_clock::now() - camera_time_ >= std::chrono::milliseconds(1500))) return false;
   return node_->get_clock()->ros_time_is_active() && path_mode_ &&
       readiness_->get_publisher_count() == 1 && path_->get_subscription_count() > 0 &&
       std::chrono::steady_clock::now() - heartbeat_ < std::chrono::milliseconds(1500);
@@ -75,6 +94,12 @@ void PCIGeneral::execute(const Path& path, bool homing) {
 bool PCIGeneral::reached(const Pose& pose, const Pose& goal) const {
   const auto& p = pose.position;
   const auto& g = goal.position;
+  if (camera_) {
+    const auto& q = goal.orientation;
+    const double target = std::asin(std::clamp(2 * (q.w*q.y - q.z*q.x), -1., 1.));
+    if (std::abs(std::remainder(target - camera_pitch_, 2 * std::acos(-1.))) > pitch_tolerance_)
+      return false;
+  }
   const double error = yaw(goal) - yaw(pose);
   return std::hypot(p.x - g.x, p.y - g.y, p.z - g.z) <= goal_tolerance_ &&
       std::abs(std::atan2(std::sin(error), std::cos(error))) <= yaw_tolerance_;

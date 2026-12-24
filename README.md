@@ -51,3 +51,16 @@ The Harmonic launch requires the matching Voxblox server and PCI library. It che
 The optional `planner_service` launch argument defaults to `/gbplanner_ros`. The isolated return tests remap only PCI to a relay which forwards genuine requests to the native planner and can delay delivery of the unchanged reply. See `ci/hotel/INTERRUPTIONS.md` in the matching GBPlanner3 checkout. The simulated controller handles a normal Stop by holding position. When this launch spawns the Owl, it requires the matching `guarded.sdf`. Its Gazebo plugin sets zero velocity after 250 ms of simulation time without a command. This separate brake latches until the simulation is restarted. Expect motion while braking. With `start_sim:=false`, the external simulator determines whether this protection is present.
 
 In Forest Trail, the planner subscription retains only the latest pending point cloud to keep old scans from queuing during planning. Under load this can skip scans. The integrated lidar timeout remains 1.5 s.
+
+## Cargo and BWT inspection
+
+Use the matching GBPlanner3 `ci/inspection/prepare.py` and installed `manhole_detector` for the BWT profile. From a sourced simulation workspace, run one profile at a time.
+
+```bash
+ros2 launch pci_general inspection_harmonic.launch.py profile:=cargo assets:="$assets" rviz:=true
+ros2 launch pci_general inspection_harmonic.launch.py profile:=bwt assets:="$assets" rviz:=true
+```
+
+Both start idle. Press **Initialization**, wait for **ready** with mapped lidar, then press **Start Planner**. Stop the simulation before switching profiles. The simulated controller retains the odometry, integrated lidar and tilt checks. The inspection launch allows 360 wall seconds per route because a single inspection can contain over 100 poses. The parameter is `tracking_timeout`. Owl exploration keeps its previous timeout.
+
+Cargo enables `camera_pitch_control`. PCI checks for a single publisher and a fresh, finite position for `camera_joint_pitch`. The simulator interprets the pitch of each waypoint as the camera target. Both use the original profile's `path_progression_pitch_thr`. BWT uses the guarded velocity interface with the Obelix namespace and no pitch feedback requirement. This integration is for simulation only.
